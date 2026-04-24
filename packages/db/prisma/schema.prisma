@@ -1,0 +1,86 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+datasource db {
+  provider   = "postgres"
+  extensions = [vector]
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+model Post {
+  id              String  @id @default(uuid())
+  userId          String?
+  orgId           String?
+  title           String
+  text            String
+  url             String
+  html            String? @db.Text
+  cleanContent    String? @db.Text
+  hasCleanContent Boolean @default(false)
+  user            User?   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+}
+
+model User {
+  id            String          @id
+  email         String?         @unique
+  fullName      String?
+  imageUrl      String?
+  posts         Post[]
+  documents     Document[]
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  DocumentChunk DocumentChunk[]
+}
+
+model Document {
+  id            String          @id @default(uuid())
+  userId        String?
+  orgId         String?
+  title         String
+  filename      String
+  filesize      Int
+  mimeType      String
+  key           String
+  uploadStatus  UploadStatus    @default(PENDING)
+  parsedContent Json?           @db.JsonB
+  content       String?
+  failureReason String?
+  processedAt   DateTime?
+  user          User?           @relation(fields: [userId], references: [id])
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  chunks        DocumentChunk[]
+}
+
+model DocumentChunk {
+  id         String                       @id @default(uuid())
+  documentId String
+  userId     String?
+  orgId      String?
+  content    String
+  embedding  Unsupported("vector(1536)")?
+  document   Document                     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  user       User?                        @relation(fields: [userId], references: [id])
+  createdAt  DateTime                     @default(now())
+  updatedAt  DateTime                     @updatedAt
+
+  @@index([documentId])
+  @@index([userId])
+  @@index([orgId])
+  @@index([embedding], map: "document_chunk_embedding_idx")
+}
+
+enum UploadStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  UNPROCESSED
+}

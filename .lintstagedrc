@@ -1,0 +1,10 @@
+{
+  "apps/web/**/*.{js,ts,tsx,jsx}": [
+    "pnpm --filter @normative/web exec eslint --fix"
+  ],
+  "apps/api/**/*.py": [
+    "uv run --directory apps/api ruff check --fix",
+    "uv run --directory apps/api ruff format"
+  ],
+  "*": ["prettier --ignore-unknown --write"]
+}

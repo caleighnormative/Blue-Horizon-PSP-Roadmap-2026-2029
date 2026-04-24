@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+# Used by Heroku release phase only — runs prisma migrate deploy.
+# Kept separate from Dockerfile so the production runner stays lean.
+
+# ── Stage 1: Prune monorepo to @normative/db only ──────────────────────────
+FROM node:24-alpine AS pruner
+RUN corepack enable
+WORKDIR /app
+RUN npm install -g turbo@^2
+COPY . .
+RUN turbo prune @normative/db --docker
+
+# ── Stage 2: Install deps and expose migration tooling ─────────────────────
+FROM node:24-alpine
+RUN corepack enable
+WORKDIR /app
+
+COPY --from=pruner /app/out/json/ .
+COPY --from=pruner /app/out/pnpm-lock.yaml ./pnpm-lock.yaml
+# --ignore-scripts skips the root postinstall ("turbo run generate") which
+# requires turbo.json — not needed here since migrations don't use the
+# generated Prisma client.
+RUN pnpm install --frozen-lockfile --ignore-scripts
+
+COPY --from=pruner /app/out/full/ .
+
+# DATABASE_URL / DIRECT_URL are injected by Heroku at release time
+CMD ["pnpm", "--filter", "@normative/db", "run", "migrate"]

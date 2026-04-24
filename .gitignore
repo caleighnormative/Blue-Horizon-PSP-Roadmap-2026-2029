@@ -1,0 +1,76 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# security
+.env
+.env.*
+!apps/web/.env.local.example
+!apps/api/.env.example
+!apps/rust-api/.env.example
+**/.clerk/
+
+# dependencies
+node_modules
+/.pnp
+.pnp.js
+
+# testing
+/coverage
+
+# next.js
+.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+tsconfig.tsbuildinfo
+*.pem
+pgdata
+packages/db/prisma/generated
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# vercel
+.vercel
+
+*.db
+*.db-journal
+
+# testing
+apps/web/playwright/test-results
+.eslintcache
+
+# turbo (RocksDB may emit *.sst / *.meta next to or outside .turbo — do not commit)
+.turbo
+*.sst
+*.meta
+
+# Sentry Config File
+.env.sentry-build-plugin
+
+# pnpm
+.pnpm-store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.pytest_cache/
+
+# Rust
+target/
+*.rs.bk
+
+# Generated (OpenAPI client + schema sync)
+apps/web/src/generated/
+apps/python-service/src/normative_py/db/generated_models.py
+apps/python-service/src/normative_py/models/generated_schemas.py
+

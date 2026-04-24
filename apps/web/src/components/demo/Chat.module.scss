@@ -1,0 +1,36 @@
+.chatContainer {
+  min-height: 300px;
+
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+
+  .message {
+    margin-bottom: 1rem;
+    padding: 1rem;
+    border-radius: 10px;
+    width: 75%;
+
+    p {
+      margin-top: 0;
+    }
+
+    :last-child {
+      margin-bottom: 0;
+    }
+
+    &.userMessage {
+      background-color: rgba(25, 118, 210, 0.08);
+      margin-left: auto;
+    }
+
+    &.aiMessage {
+      background-color: rgba(156, 39, 176, 0.08);
+    }
+
+    .aiIcon {
+      display: block;
+      margin-bottom: 0.5rem;
+    }
+  }
+}

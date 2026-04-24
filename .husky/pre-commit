@@ -1,0 +1,2 @@
+pnpm turbo run tsc test
+pnpm lint-staged

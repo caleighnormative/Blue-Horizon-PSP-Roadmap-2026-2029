@@ -1,0 +1,170 @@
+name: Heroku Review App
+
+# Deploys a short-lived Heroku app per PR (web + api dynos only — release dyno excluded).
+# The release dyno is intentionally skipped: Dockerfile.release runs prisma migrate deploy
+# and must NOT execute against the shared production DB pre-merge.
+# Config vars are copied from the production app for data access; migrations land only via main.
+# The app is destroyed automatically when the PR closes.
+#
+# Review app name: first 22 chars of HEROKU_APP_NAME + -pr-<number>
+# (Heroku enforces a 30-char max on app names)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+env:
+  DOCKER_BUILDKIT: 1
+
+jobs:
+  deploy:
+    name: "Deploy PR preview"
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Compute review app name
+        run: |
+          MAIN="${{ secrets.HEROKU_APP_NAME }}"
+          REVIEW="${MAIN:0:22}-pr-${{ github.event.pull_request.number }}"
+          echo "REVIEW_APP=$REVIEW" >> $GITHUB_ENV
+
+      - name: Install Heroku CLI
+        run: curl -fsSL https://cli-assets.heroku.com/install.sh | sh
+
+      - name: Authenticate Heroku CLI
+        run: |
+          cat > ~/.netrc << 'NETRC'
+          machine api.heroku.com
+            login _
+            password ${{ secrets.HEROKU_API_KEY }}
+          machine git.heroku.com
+            login _
+            password ${{ secrets.HEROKU_API_KEY }}
+          NETRC
+
+      - name: Login to Heroku Container Registry
+        run: echo "${{ secrets.HEROKU_API_KEY }}" | docker login --username=_ --password-stdin registry.heroku.com
+
+      - name: Create review app (idempotent)
+        # Fail fast if create/access is not permitted, and verify app existence.
+        run: |
+          set -euo pipefail
+          if heroku apps:info -a "$REVIEW_APP" >/dev/null 2>&1; then
+            echo "Review app already exists: $REVIEW_APP"
+          else
+            echo "Creating review app: $REVIEW_APP"
+            heroku apps:create "$REVIEW_APP" --stack container
+          fi
+          heroku stack:set container -a "$REVIEW_APP"
+          heroku apps:info -a "$REVIEW_APP"
+
+      - name: Copy config vars from production app
+        # Copies all config vars from the production app, with DATABASE_URL stripped.
+        # DATABASE_URL is set separately from the repo's dedicated dev Supabase project,
+        # keeping review apps isolated from production data.
+        # Uses Heroku API directly (PATCH /config-vars) to avoid xargs splitting on
+        # config values that contain spaces, newlines, or special characters.
+        run: |
+          heroku apps:info -a "$REVIEW_APP" >/dev/null
+          CONFIG_JSON=$(heroku config --json -a ${{ secrets.HEROKU_APP_NAME }} | jq 'del(.DATABASE_URL)')
+          curl -fsS -X PATCH "https://api.heroku.com/apps/$REVIEW_APP/config-vars" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/vnd.heroku+json; version=3" \
+            -H "Authorization: Bearer ${{ secrets.HEROKU_API_KEY }}" \
+            -d "$CONFIG_JSON"
+
+      - name: Set review database URL
+        # Uses the repo's dedicated dev Supabase project (normative-stack-dev).
+        # Add DATABASE_URL to GitHub Secrets pointing at that project.
+        run: |
+          curl -fsS -X PATCH "https://api.heroku.com/apps/$REVIEW_APP/config-vars" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/vnd.heroku+json; version=3" \
+            -H "Authorization: Bearer ${{ secrets.HEROKU_API_KEY }}" \
+            -d "{\"DATABASE_URL\": \"${{ secrets.DATABASE_URL }}\"}"
+
+      - name: Build and push web image
+        run: |
+          docker build \
+            --build-arg SENTRY_AUTH_TOKEN=${{ secrets.SENTRY_AUTH_TOKEN }} \
+            --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
+            -t registry.heroku.com/$REVIEW_APP/web \
+            .
+          docker push registry.heroku.com/$REVIEW_APP/web
+          echo "WEB_IMAGE_ID=$(docker inspect registry.heroku.com/$REVIEW_APP/web --format='{{index .RepoDigests 0}}')" >> $GITHUB_ENV
+
+      - name: Build and push api image
+        run: |
+          docker build \
+            -f apps/api/Dockerfile \
+            -t registry.heroku.com/$REVIEW_APP/api \
+            apps/api
+          docker push registry.heroku.com/$REVIEW_APP/api
+          echo "API_IMAGE_ID=$(docker inspect registry.heroku.com/$REVIEW_APP/api --format='{{index .RepoDigests 0}}')" >> $GITHUB_ENV
+
+      - name: Release
+        # release dyno deliberately excluded — skips prisma migrate deploy against shared DB.
+        run: |
+          heroku container:release web api -a "$REVIEW_APP"
+
+      - name: Comment preview URL on PR
+        uses: actions/github-script@v7
+        env:
+          REVIEW_APP: ${{ env.REVIEW_APP }}
+        with:
+          script: |
+            const url = `https://${process.env.REVIEW_APP}.herokuapp.com`;
+            const marker = '<!-- heroku-review-app -->';
+            const body = `${marker}\n🚀 **Preview deployed:** [${url}](${url})\n\n_Redeploys on every push. Destroyed when this PR closes._`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  destroy:
+    name: "Destroy PR preview"
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute review app name
+        run: |
+          MAIN="${{ secrets.HEROKU_APP_NAME }}"
+          REVIEW="${MAIN:0:22}-pr-${{ github.event.pull_request.number }}"
+          echo "REVIEW_APP=$REVIEW" >> $GITHUB_ENV
+
+      - name: Install Heroku CLI
+        run: curl -fsSL https://cli-assets.heroku.com/install.sh | sh
+
+      - name: Authenticate Heroku CLI
+        run: |
+          cat > ~/.netrc << 'NETRC'
+          machine api.heroku.com
+            login _
+            password ${{ secrets.HEROKU_API_KEY }}
+          NETRC
+
+      - name: Destroy review app
+        run: heroku apps:destroy $REVIEW_APP --confirm $REVIEW_APP || true

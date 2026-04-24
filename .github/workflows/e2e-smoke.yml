@@ -1,0 +1,102 @@
+name: E2E smoke tests
+
+# Runs the lightweight E2E tests that don't require Clerk test-user credentials:
+#   - auth-protection  : verifies Clerk middleware blocks /admin and /demo
+#   - healthcheck      : verifies the tRPC healthcheck endpoint responds
+#
+# Required GitHub Secrets (Settings → Secrets → Actions):
+#   CLERK_SECRET_KEY                  sk_test_…
+#   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY pk_test_…
+#   (Optional) CLERK_PUBLISHABLE_KEY  same pk_* — mirrors Heroku runtime-only var; CI works with NEXT_PUBLIC_* alone
+#   SENTRY_DSN                        https://…@sentry.io/…
+#   AWS_ACCESS_KEY_ID                 (can be a placeholder — S3 is not called)
+#   AWS_SECRET_ACCESS_KEY             (can be a placeholder — S3 is not called)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-smoke:
+    name: E2E smoke (auth + healthcheck)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: trpcdb
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      # Database — points at the postgres service above
+      DATABASE_URL: postgresql://postgres@localhost:5432/trpcdb
+      DIRECT_URL: postgresql://postgres@localhost:5432/trpcdb
+      # Clerk — needed for middleware to redirect unauthenticated requests
+      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+      # Sentry — must be a valid URL to pass env validation
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      # AWS — required by env validation; not called during these tests
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_BUCKET_NAME: normative-stack
+      AWS_BUCKET_ENV_NAME: ci
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Install Playwright (Chromium only)
+        run: pnpm --filter @normative/web exec playwright install chromium --with-deps
+
+      - name: Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/apps/web/.next/cache
+          key: ${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}-nextjs
+
+      - name: Generate Prisma client + run migrations
+        run: |
+          pnpm --filter @normative/db run generate
+          pnpm --filter @normative/db run migrate
+
+      - name: Build Next.js app
+        run: pnpm turbo run build --filter=@normative/web
+
+      - name: Run E2E smoke tests
+        run: pnpm --filter @normative/web exec playwright test playwright/tests/auth-protection.test.ts playwright/tests/healthcheck.test.ts
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-smoke-results
+          path: apps/web/playwright/test-results

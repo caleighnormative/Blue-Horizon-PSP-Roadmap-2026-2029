@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+pgdata
+.env
+.env.*
+!apps/web/.env.local.example
+apps/web/playwright/test-results
+.pnpm-store
+*.md
+.turbo
+*.sst
+*.meta

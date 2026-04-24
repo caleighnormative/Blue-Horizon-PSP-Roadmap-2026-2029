@@ -1,0 +1,25 @@
+{
+  "stack": "container",
+  "env": {
+    "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY": {
+      "required": true,
+      "description": "Clerk publishable key — passed as Docker build ARG (heroku.yml build.config) and inlined into client JS at next build"
+    },
+    "CLERK_PUBLISHABLE_KEY": {
+      "required": true,
+      "description": "Same pk_* value as NEXT_PUBLIC_* — runtime-only Heroku config for middleware and ClerkProvider (not available during docker build per Heroku docs)"
+    },
+    "NEXT_PUBLIC_GOOGLE_ANALYTICS_ID": {
+      "required": false,
+      "description": "Google Analytics measurement ID"
+    },
+    "NEXT_PUBLIC_COURIER_INBOX_ENABLED": {
+      "required": false,
+      "description": "Enable Courier inbox notifications"
+    },
+    "SENTRY_AUTH_TOKEN": {
+      "required": false,
+      "description": "Sentry auth token for source map uploads"
+    }
+  }
+}

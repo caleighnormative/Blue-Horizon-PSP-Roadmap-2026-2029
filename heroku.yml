@@ -1,0 +1,16 @@
+# Runtime config vars from `heroku config:set` are not automatically available during
+# `docker build`; `build.config` maps selected vars onto Docker ARGs (see Dockerfile).
+# Set `CLERK_PUBLISHABLE_KEY` to the same publishable key at runtime only — it does not
+# belong here (middleware / ClerkProvider read it from the dyno env when the web process starts).
+build:
+  docker:
+    web: Dockerfile
+    release: Dockerfile.release
+  config:
+    SENTRY_AUTH_TOKEN: $SENTRY_AUTH_TOKEN
+    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: $NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+
+run:
+  web: node apps/web/server.js
+  # Python API and Rust API run as separate Heroku apps (normative-stack-api,
+  # normative-stack-rust) — deployed via GitHub Actions, not this file.

@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: normative-stack
+      POSTGRES_USER: normative
+      POSTGRES_PASSWORD: localdev1234
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U normative -d normative-stack"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    profiles:
+      - dev
+
+  api:
+    build:
+      context: apps/api
+    ports:
+      - "8000:8000"
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - dev
+    volumes:
+      - ./apps/api/app:/app/app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  rust-api:
+    build:
+      context: apps/rust-api
+    ports:
+      - "8001:8001"
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Opt-in: docker compose --profile rust up -d rust-api
+    # Use cargo run from apps/rust-api/ for the hot-reload inner loop.
+    profiles:
+      - rust
+    environment:
+      - ENV=development
+      - PORT=8001
+      - RUST_LOG=rust_api=debug,sqlx=warn,tower_http=info
+
+volumes:
+  pgdata:

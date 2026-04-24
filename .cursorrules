@@ -1,0 +1,10 @@
+- This is a TypeScript next.js app using the pages router.
+- It uses MUI for UI, with sx as the default styling for MUI modules.
+- It uses scss modules for when custom css is needed.
+- Use pnpm for terminal commands.
+- When adjusting prisma schema, recommend the commands needed to apply schema changes, including creating migrations. Warn the user if a new migration may be a breaking change, along with suggestions of how to avoid this.
+- When adding new environment variables, be sure validation is added to src/server/env.ts
+- Use ~ for alias imports, instead of ../
+- When creating a new page, be sure to add a head tag with the title.
+- For AI model integration, use Vercel AI SDK by default
+- Git: always make GPG-signed commits (repo uses `commit.gpgsign`); do not pass `--no-gpg-sign` unless the user explicitly asks to bypass signing

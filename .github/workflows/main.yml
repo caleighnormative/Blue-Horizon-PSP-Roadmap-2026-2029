@@ -1,0 +1,305 @@
+name: Static testing
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  # Detects which optional service directories are present.
+  # Jobs that depend on this use needs.detect.outputs.* instead of hashFiles()
+  # at the job level — hashFiles() is not allowed in jobs.<id>.if expressions.
+  detect:
+    name: "Detect optional services"
+    runs-on: ubuntu-latest
+    outputs:
+      has_python: ${{ steps.check.outputs.has_python }}
+      has_rust: ${{ steps.check.outputs.has_rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          [ -f apps/api/pyproject.toml ]    && echo "has_python=true" >> $GITHUB_OUTPUT || echo "has_python=false" >> $GITHUB_OUTPUT
+          [ -f apps/rust-api/Cargo.toml ]   && echo "has_rust=true"   >> $GITHUB_OUTPUT || echo "has_rust=false"   >> $GITHUB_OUTPUT
+
+  unit:
+    name: "Unit tests, linting + typecheck"
+    concurrency:
+      group: unit-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      NODE_ENV: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 #v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: "pnpm"
+
+      - name: Install deps (with cache)
+        run: pnpm install
+
+      - name: Next.js cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/apps/web/.next/cache
+          key: ${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}-nextjs
+
+      - run: pnpm turbo run test
+      - run: pnpm turbo run tsc
+      - run: pnpm turbo run lint
+
+  python:
+    name: "Python lint + tests"
+    needs: [detect]
+    if: needs.detect.outputs.has_python == 'true'
+    concurrency:
+      group: python-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: normative-stack
+          POSTGRES_USER: normative
+          POSTGRES_PASSWORD: localdev1234
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U normative -d normative-stack"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 #v4
+
+      - name: Set up Node.js (for Prisma migrations)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: "pnpm"
+
+      - name: Install Node deps
+        working-directory: ${{ github.workspace }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Prisma migrations
+        working-directory: ${{ github.workspace }}
+        run: pnpm --filter @normative/db migrate
+        env:
+          DATABASE_URL: postgresql://normative:localdev1234@localhost:5432/normative-stack
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint (ruff check)
+        run: uv run ruff check .
+
+      - name: Format check (ruff format)
+        run: uv run ruff format --check .
+
+      - name: Run tests
+        run: uv run pytest -q
+        env:
+          DATABASE_URL: postgresql://normative:localdev1234@localhost:5432/normative-stack
+
+      - name: Check openapi.json is up-to-date
+        # Regenerates the OpenAPI schema from the FastAPI app and diffs against the
+        # committed artifact. Fails if they diverge — run the command below to update:
+        #   cd apps/api && uv run python -c "from app.main import export_openapi; print(export_openapi())" > openapi.json
+        run: |
+          uv run python -c "from app.main import export_openapi; print(export_openapi())" > /tmp/openapi.generated.json
+          python3 -c "
+          import json, sys
+          committed = json.load(open('openapi.json'))
+          generated = json.load(open('/tmp/openapi.generated.json'))
+          if committed != generated:
+              print('openapi.json is stale — regenerate with: uv run python -c \"from app.main import export_openapi; print(export_openapi())\" > openapi.json')
+              sys.exit(1)
+          print('openapi.json is up-to-date')
+          "
+        env:
+          DATABASE_URL: postgresql://normative:localdev1234@localhost:5432/normative-stack
+
+  rust:
+    name: "Rust fmt + clippy + tests"
+    needs: [detect]
+    if: needs.detect.outputs.has_rust == 'true'
+    concurrency:
+      group: rust-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/rust-api
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: normative-stack
+          POSTGRES_USER: normative
+          POSTGRES_PASSWORD: localdev1234
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U normative -d normative-stack"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry + build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/rust-api -> target"
+
+      - name: Run Prisma migrations (Rust tests need the schema)
+        working-directory: ${{ github.workspace }}
+        run: |
+          npm install -g pnpm
+          pnpm install --frozen-lockfile
+          pnpm --filter @normative/db migrate
+        env:
+          DATABASE_URL: postgresql://normative:localdev1234@localhost:5432/normative-stack
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings as errors, all targets)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        run: cargo test
+        env:
+          DATABASE_URL: postgresql://normative:localdev1234@localhost:5432/normative-stack
+          INTERNAL_API_KEY: test-key
+
+  deploy:
+    name: "Deploy to Heroku"
+    needs: [detect, unit, python, rust]
+    # Run even if python/rust were skipped (opt-in services not present in repo).
+    # Block on unit failure or any present service failing.
+    if: |
+      always() &&
+      github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      needs.unit.result == 'success' &&
+      (needs.python.result == 'success' || needs.python.result == 'skipped') &&
+      (needs.rust.result == 'success' || needs.rust.result == 'skipped')
+    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      DOCKER_BUILDKIT: 1
+      # Map secrets to env so they can be referenced in step-level if expressions.
+      # The secrets context is not allowed in jobs.<id>.steps[*].if directly.
+      HEROKU_API_APP_NAME: ${{ secrets.HEROKU_API_APP_NAME }}
+      HEROKU_RUST_APP_NAME: ${{ secrets.HEROKU_RUST_APP_NAME }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Login to Heroku Container Registry
+        run: echo "${{ secrets.HEROKU_API_KEY }}" | docker login --username=_ --password-stdin registry.heroku.com
+
+      - name: Build and push web image
+        run: |
+          docker build \
+            --build-arg SENTRY_AUTH_TOKEN=${{ secrets.SENTRY_AUTH_TOKEN }} \
+            --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
+            -t registry.heroku.com/${{ secrets.HEROKU_APP_NAME }}/web \
+            .
+          docker push registry.heroku.com/${{ secrets.HEROKU_APP_NAME }}/web
+
+      - name: Build and push release image
+        run: |
+          docker build \
+            -f Dockerfile.release \
+            -t registry.heroku.com/${{ secrets.HEROKU_APP_NAME }}/release \
+            .
+          docker push registry.heroku.com/${{ secrets.HEROKU_APP_NAME }}/release
+
+      - name: Set container stack on service apps
+        # Ensures Docker releases work on first push — safe to repeat (no-op if already set).
+        # Failures are non-fatal (|| true) since the stack may already be set.
+        run: |
+          for APP in "${{ secrets.HEROKU_API_APP_NAME }}" "${{ secrets.HEROKU_RUST_APP_NAME }}"; do
+            [ -z "$APP" ] && continue
+            curl -fsS -X PATCH "https://api.heroku.com/apps/$APP" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/vnd.heroku+json; version=3" \
+              -H "Authorization: Bearer ${{ secrets.HEROKU_API_KEY }}" \
+              -d '{"build_stack":"container"}' || true
+          done
+
+      - name: Build and push api image
+        # Opt-in: only builds when apps/api/ is present and the app secret is configured.
+        # Uses env.* (not secrets.*) — secrets context is not allowed in step if expressions.
+        if: needs.detect.outputs.has_python == 'true' && env.HEROKU_API_APP_NAME != ''
+        run: |
+          docker build \
+            -f apps/api/Dockerfile \
+            -t registry.heroku.com/${{ secrets.HEROKU_API_APP_NAME }}/web \
+            apps/api
+          docker push registry.heroku.com/${{ secrets.HEROKU_API_APP_NAME }}/web
+          echo "HAS_API_IMAGE=true" >> $GITHUB_ENV
+
+      - name: Build and push rust image
+        # Opt-in: only builds when apps/rust-api/ is present and the app secret is configured.
+        # Uses env.* (not secrets.*) — secrets context is not allowed in step if expressions.
+        if: needs.detect.outputs.has_rust == 'true' && env.HEROKU_RUST_APP_NAME != ''
+        run: |
+          docker build \
+            -f apps/rust-api/Dockerfile \
+            -t registry.heroku.com/${{ secrets.HEROKU_RUST_APP_NAME }}/web \
+            apps/rust-api
+          docker push registry.heroku.com/${{ secrets.HEROKU_RUST_APP_NAME }}/web
+          echo "HAS_RUST_IMAGE=true" >> $GITHUB_ENV
+
+      - name: Install Heroku CLI
+        run: curl https://cli-assets.heroku.com/install.sh | sh
+
+      - name: Release main app
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: heroku container:release web release --app ${{ secrets.HEROKU_APP_NAME }}
+
+      - name: Release Python API app
+        if: env.HAS_API_IMAGE == 'true'
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: heroku container:release web --app ${{ secrets.HEROKU_API_APP_NAME }}
+
+      - name: Release Rust API app
+        if: env.HAS_RUST_IMAGE == 'true'
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+        run: heroku container:release web --app ${{ secrets.HEROKU_RUST_APP_NAME }}

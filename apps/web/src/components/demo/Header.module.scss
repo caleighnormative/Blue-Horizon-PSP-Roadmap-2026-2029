@@ -1,0 +1,9 @@
+.logo {
+  display: flex;
+  align-items: center;
+  margin-right: 1rem;
+
+  > svg {
+    margin-bottom: 0.15rem;
+  }
+}
